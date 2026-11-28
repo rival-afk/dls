@@ -28,7 +28,15 @@ self_update() {
     if mv "$tmp" "$0" 2>/dev/null; then
         chmod 755 "$0" 2>/dev/null || true
         echo "⟳ ttd обновлён с GitHub — перезапускаюсь…"
-        exec env DLS_UPDATE=0 "$0" "$@"
+        # $0 может быть windows-путём вида C:\... — env такой не найдёт.
+        # Перезапускаем через bash, который понимает и его, и unix-пути.
+        local self="$0"
+        case "$self" in
+            */*|*\\*) ;;
+            *) self="./$self" ;;
+        esac
+        export DLS_UPDATE=0
+        exec bash "$self" "$@"
     fi
     rm -f "$tmp"
 }
@@ -83,27 +91,70 @@ update_libs() {
     echo "$now" > "$stamp" 2>/dev/null || true
 
     # --- yt-dlp: самая критичная зависимость; сверяем с GitHub раз в день
+    # -U у standalone/pip/brew может молча ничего не сделать, поэтому сверяем
+    # версию после каждой попытки и добираем обновление другими способами.
     if command -v yt-dlp >/dev/null 2>&1; then
-        local ytdlp_now latest
+        local ytdlp_now ytdlp_after latest ytdlp_bin target exe_tmp
         ytdlp_now=$(yt-dlp --version 2>/dev/null || true)
         latest=$(curl -fsSL --max-time 10 "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest" 2>/dev/null \
             | python3 -c 'import json,sys; print(json.load(sys.stdin).get("tag_name",""))' 2>/dev/null || true)
         if [[ -n "$latest" && "$latest" != "$ytdlp_now" ]]; then
             echo "⟳ yt-dlp: ${ytdlp_now:-?} → $latest"
-            if yt-dlp -U >/dev/null 2>&1; then
-                echo "✓ yt-dlp обновлён до $(yt-dlp --version 2>/dev/null || echo "$latest")"
-            elif python3 -m pip install --user -q --upgrade yt-dlp >/dev/null 2>&1; then
-                echo "✓ yt-dlp обновлён через pip"
-            elif python3 -m pip install --user -q --upgrade --break-system-packages yt-dlp >/dev/null 2>&1; then
-                echo "✓ yt-dlp обновлён через pip (--break-system-packages)"
-            elif command -v pkg >/dev/null 2>&1; then
-                pkg upgrade -y yt-dlp >/dev/null 2>&1 && echo "✓ yt-dlp обновлён через pkg" \
-                    || echo "⚠ не удалось обновить yt-dlp (попробуй: yt-dlp -U)" >&2
-            elif command -v brew >/dev/null 2>&1; then
-                brew upgrade yt-dlp >/dev/null 2>&1 && echo "✓ yt-dlp обновлён через brew" \
-                    || echo "⚠ не удалось обновить yt-dlp (попробуй: yt-dlp -U)" >&2
+
+            # 1) штатное обновление самого yt-dlp
+            yt-dlp -U >/dev/null 2>&1 || true
+            ytdlp_after=$(yt-dlp --version 2>/dev/null || true)
+
+            # 2) Windows/standalone: качаем официальный exe напрямую с GitHub
+            if [[ "$ytdlp_after" != "$latest" ]]; then
+                ytdlp_bin=$(command -v yt-dlp 2>/dev/null || true)
+                target=""
+                if [[ -n "$ytdlp_bin" && -f "$ytdlp_bin" ]]; then
+                    target="$ytdlp_bin"
+                elif [[ -n "$ytdlp_bin" && -f "$ytdlp_bin.exe" ]]; then
+                    target="$ytdlp_bin.exe"
+                fi
+                case "$(uname -s)" in
+                    MINGW*|MSYS*|CYGWIN*)
+                        if [[ -n "$target" && -w "$target" ]]; then
+                            exe_tmp="$CACHE_DIR/yt-dlp.exe.new"
+                            if curl -fsSL --max-time 120 \
+                                "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe" \
+                                -o "$exe_tmp" 2>/dev/null; then
+                                chmod +x "$exe_tmp" 2>/dev/null || true
+                                if mv -f "$exe_tmp" "$target" 2>/dev/null; then
+                                    echo "✓ yt-dlp обновлён (exe с GitHub)"
+                                else
+                                    rm -f "$exe_tmp"
+                                fi
+                            else
+                                rm -f "$exe_tmp"
+                            fi
+                        fi
+                        ;;
+                esac
+                ytdlp_after=$(yt-dlp --version 2>/dev/null || true)
+            fi
+
+            # 3) pip: с default-экстра, чтобы вместе с yt-dlp пришли solver'ы EJS
+            if [[ "$ytdlp_after" != "$latest" ]]; then
+                if python3 -m pip install --user -q --upgrade 'yt-dlp[default]' >/dev/null 2>&1; then
+                    echo "✓ yt-dlp обновлён через pip"
+                elif python3 -m pip install --user -q --upgrade --break-system-packages 'yt-dlp[default]' >/dev/null 2>&1; then
+                    echo "✓ yt-dlp обновлён через pip (--break-system-packages)"
+                elif command -v pkg >/dev/null 2>&1 && pkg upgrade -y yt-dlp >/dev/null 2>&1; then
+                    echo "✓ yt-dlp обновлён через pkg"
+                elif command -v brew >/dev/null 2>&1 && brew upgrade yt-dlp >/dev/null 2>&1; then
+                    echo "✓ yt-dlp обновлён через brew"
+                fi
+                ytdlp_after=$(yt-dlp --version 2>/dev/null || true)
+            fi
+
+            if [[ "$ytdlp_after" == "$latest" ]]; then
+                echo "✓ yt-dlp: $ytdlp_after"
             else
-                echo "⚠ не удалось обновить yt-dlp (попробуй: yt-dlp -U)" >&2
+                echo "⚠ yt-dlp остался ${ytdlp_after:-?} (актуальный $latest) — часть сайтов может не скачиваться" >&2
+                echo "  обнови вручную: yt-dlp -U  или  python3 -m pip install -U 'yt-dlp[default]'" >&2
             fi
         fi
     fi
