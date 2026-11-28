@@ -32,7 +32,7 @@ self_update() {
     fi
     rm -f "$tmp"
 }
-self_update
+self_update "$@"
 
 # --- автообновление зависимостей (yt-dlp, jq, ffmpeg; отключается: DLS_LIBS_UPDATE=0) ---
 
