@@ -402,30 +402,40 @@ def is_solid(col_pixels, tol=3):
     return all(abs(r - r0) <= tol and abs(g - g0) <= tol and abs(b - b0) <= tol
                for r, g, b in col_pixels)
 
-img = Image.open(sys.argv[1]).convert('RGB')
-px = img.load()
-w, h = img.size
-cols = [[px[x, y] for y in range(h)] for x in range(w)]
+def skip_cover():
+    print('⚠ обложка пустая/битая — обрезку пропускаю', file=sys.stderr)
+    sys.exit(1)
+
+# Битая или пустая обложка не должна ломать встраивание (без traceback).
+try:
+    img = Image.open(sys.argv[1])
+    w, h = img.size
+    if w < 1 or h < 1:
+        skip_cover()
+    img = img.convert('RGB')
+    px = img.load()
+    cols = [[px[x, y] for y in range(h)] for x in range(w)]
+except Exception:
+    skip_cover()
 
 left = 0
-while left < w:
-    if is_solid(cols[left]):
-        left += 1
-    else:
-        break
+while left < w and is_solid(cols[left]):
+    left += 1
 
 right = w - 1
-while right > left:
-    if is_solid(cols[right]):
-        right -= 1
-    else:
-        break
+while right > left and is_solid(cols[right]):
+    right -= 1
 
-if left > 0 or right < w - 1:
+# Одноцветная обложка: обрезались бы все столбцы и PIL бы упал с
+# 'cannot write empty image'. В таком случае оставляем оригинал.
+if right > left and (left > 0 or right < w - 1):
     img = img.crop((left, 0, right + 1, h))
 
 out = sys.argv[1].rsplit('.', 1)[0] + '_trimmed.jpg'
-img.save(out, 'JPEG', quality=95)
+try:
+    img.save(out, 'JPEG', quality=95)
+except Exception:
+    skip_cover()
 print(out)
 " "$img"
 }
@@ -493,7 +503,7 @@ finalize() {
         [[ -n "$src" ]] && md+=(-metadata "date=$src")
     fi
 
-    if [[ -n "$cover" && -f "$cover" && -f "$file" ]]; then
+    if [[ -n "$cover" && -s "$cover" && -f "$file" ]]; then
         ffmpeg -y -i "$file" -i "$cover" \
             -map 0:a -map 1:v -c:a copy -c:v copy \
             -id3v2_version 3 -disposition:v:0 attached_pic \
@@ -505,6 +515,11 @@ finalize() {
         ffmpeg -y -i "$file" -c copy ${md[@]+"${md[@]}"} "$tmp" 2>/dev/null || true
     else
         return 0
+    fi
+
+    if [[ ! -s "$tmp" && ${#md[@]} -gt 0 ]]; then
+        # обложка не встроилась (битая/пустая) — сохраняем хотя бы метаданные
+        ffmpeg -y -i "$file" -c copy ${md[@]+"${md[@]}"} "$tmp" 2>/dev/null || true
     fi
 
     if [[ -f "$tmp" ]]; then
@@ -533,7 +548,7 @@ meta_from() {
             } | with_entries(select(.value != null and .value != ""))' > "$out"
 
         ffmpeg -y -i "$src" -an -c:v copy "$cover" 2>/dev/null || rm -f "$cover"
-        if [[ -f "$cover" ]]; then
+        if [[ -s "$cover" ]]; then
             jq --arg c "$cover" '. + {thumbnail: $c}' "$out" > "$out.tmp" \
                 && mv "$out.tmp" "$out"
         fi
@@ -597,14 +612,14 @@ resolve_cover() {
             raw=$(new_covers | head -n 1 || true)
         fi
     fi
-    [[ -n "$raw" && -f "$raw" ]] || return 0
+    [[ -n "$raw" && -s "$raw" ]] || return 0
 
     local trimmed
     trimmed=$(trim_thumbnail "$raw" || true)
-    if [[ -n "$trimmed" && -f "$trimmed" ]]; then
+    if [[ -n "$trimmed" && -s "$trimmed" ]]; then
         rm -f "$raw"
         printf '%s\n' "$trimmed"
-    elif [[ -f "$raw" ]]; then
+    elif [[ -s "$raw" ]]; then
         printf '%s\n' "$raw"
     fi
 }
