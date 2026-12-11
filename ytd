@@ -599,10 +599,21 @@ locate_output() {
     if [[ -f "$CACHE_DIR/.lastfile" ]]; then
         f=$(grep -E "\.${ext}\$" "$CACHE_DIR/.lastfile" 2>/dev/null | tail -n 1 || true)
     fi
-    if [[ -z "$f" || ! -f "$f" ]]; then
+    if [[ -z "$f" || ! -s "$f" ]]; then
         f=$(find "$PWD" -maxdepth 1 -name "*.${ext}" -newer "$CACHE_DIR/.marker" -print 2>/dev/null | head -n 1 || true)
     fi
     printf '%s\n' "$f"
+}
+
+# yt-dlp иногда падает на одном фрагменте m3u8 ('Did not get any data blocks',
+# 'fragment not found') и возвращает ненулевой код, хотя файл уже собран до
+# 100%. Раньше из-за этого обложка удалялась clean_covers, а mp3 оставался без
+# неё. Считаем скачивание успешным, если выходной файл реально есть на диске.
+download_failed_but_file_exists() {
+    local ext="$1"
+    local f
+    f=$(locate_output "$ext")
+    [[ -n "$f" && -s "$f" ]]
 }
 
 download_track() {
@@ -634,13 +645,18 @@ download_track() {
     rm -f "$CACHE_DIR/.lastfile"
     snapshot_covers
     touch "$CACHE_DIR/.marker"
-    if ! yt-dlp "${args[@]}" "$url"; then
+    local ytdlp_failed=0
+    yt-dlp "${args[@]}" "$url" || ytdlp_failed=1
+    if [[ "$ytdlp_failed" == 1 ]] && ! download_failed_but_file_exists mp3; then
         echo "✖ Не удалось скачать (mp3): $url" >&2
         if [[ -n "$YTDLP_OUTDATED" ]]; then
             echo "  Похоже на старый yt-dlp ($YTDLP_OUTDATED) — обнови: yt-dlp -U" >&2
         fi
         clean_covers
         return 1
+    fi
+    if [[ "$ytdlp_failed" == 1 ]]; then
+        echo "⚠ yt-dlp сообщил об ошибке, но файл скачан — продолжаю с обложкой" >&2
     fi
 
     local new
@@ -697,13 +713,18 @@ download_video() {
     rm -f "$CACHE_DIR/.lastfile"
     snapshot_covers
     touch "$CACHE_DIR/.marker"
-    if ! yt-dlp "${args[@]}" "$url"; then
+    local ytdlp_failed=0
+    yt-dlp "${args[@]}" "$url" || ytdlp_failed=1
+    if [[ "$ytdlp_failed" == 1 ]] && ! download_failed_but_file_exists mp4; then
         echo "✖ Не удалось скачать (mp4): $url" >&2
         if [[ -n "$YTDLP_OUTDATED" ]]; then
             echo "  Похоже на старый yt-dlp ($YTDLP_OUTDATED) — обнови: yt-dlp -U" >&2
         fi
         clean_covers
         return 1
+    fi
+    if [[ "$ytdlp_failed" == 1 ]]; then
+        echo "⚠ yt-dlp сообщил об ошибке, но файл скачан — продолжаю с обложкой" >&2
     fi
 
     local new
