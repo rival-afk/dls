@@ -282,10 +282,20 @@ SponsorBlock (по умолчанию включён):
   ytd https://youtu.be/xxxxxxx 2 -m https://youtu.be/yyyyyyy
   ytd https://youtu.be/xxxxxxx 1 -sb
   ytd https://youtu.be/xxxxxxx 2 -m ./track.mp3
+  ytd "https://music.youtube.com/watch?v=xxxxxxx&list=OLAK5uy_yyyy" 1
 
-  В cmd.exe ссылки с & (например, из YouTube Music) бери в кавычки,
-  иначе cmd разорвёт её на несколько команд:
-    ytd "https://music.youtube.com/watch?v=xxxxxxx&si=yyyy" 1
+Ссылки с & (YouTube Music, плейлисты, si/t и т.п.):
+  & — разделитель команд в cmd.exe и bash, поэтому такую ссылку нужно
+  брать в кавычки (лучший способ) или экранировать:
+    cmd:  ytd "https://music.youtube.com/watch?v=xxxxxxx&list=yyyy" 1
+    cmd:  ytd https://music.youtube.com/watch?v=xxxxxxx^&list=yyyy 1
+    bash: ytd 'https://music.youtube.com/watch?v=xxxxxxx&list=yyyy' 1
+  Без кавычек cmd выполнит вторую часть (&list=...) как отдельную команду
+  ('list' is not recognized) — до ytd она уже не дойдёт. Самый простой
+  вариант для Windows: запустить ytd без аргументов и вставить ссылку
+  в приглашение — там кавычки не нужны.
+  Если же оболочка разорвала URL на куски вида list=..., но передала их
+  скрипту, ytd склеит их обратно через &.
 
 Обложка обрезается от одноцветных полей по краям и встраивается в файл,
 после чего её временные файлы удаляются.
@@ -770,7 +780,14 @@ ask_format() {
 download() {
     local url="$1"
     local format="${2:-}"
-    
+
+    # Частая ошибка в cmd: ссылка из YouTube Music обрезалась по &,
+    # поэтому до скрипта дошёл только watch?v=... без плейлиста.
+    if [[ "$url" == *"music.youtube.com/watch?v="* && "$url" != *"&"* ]]; then
+        echo "⚠ В ссылке нет & — если это плейлист, возьми URL в кавычки:" >&2
+        echo '  ytd "https://music.youtube.com/watch?v=...&list=..." 1' >&2
+    fi
+
     if [[ -z "$format" ]]; then
         format=$(ask_format)
     fi
@@ -838,10 +855,33 @@ resolve_format() {
     esac
 }
 
+# Некоторые лаунчеры/оболочки передают кавычки вместе со значением.
+# Снимаем их, чтобы URL и пути не содержали лишних символов.
+strip_quotes() {
+    local s="$1"
+    while :; do
+        case "$s" in
+            \"*\") s="${s:1:${#s}-2}" ;;
+            \'*\') s="${s:1:${#s}-2}" ;;
+            *) break ;;
+        esac
+    done
+    printf '%s\n' "$s"
+}
+
 if (( $# >= 1 )); then
     url=""
     fmt=""
     meta_src=""
+    fragments=()
+
+    # Нормализуем аргументы до разбора: снимаем кавычки и отдельно собираем
+    # куски URL вида list=... / si=..., которые оболочка могла откусить от &.
+    args=()
+    for a in "$@"; do
+        args+=("$(strip_quotes "$a")")
+    done
+    set -- "${args[@]}"
 
     while (( $# > 0 )); do
         case "$1" in
@@ -874,13 +914,29 @@ if (( $# >= 1 )); then
                 exit 1
                 ;;
             *)
-                if [[ -n "$url" ]]; then
+                # Оболочка разорвала URL по &: куски вроде list=..., si=...,
+                # t=... приходят отдельными аргументами — собираем обратно.
+                if [[ "$1" =~ ^\&?[A-Za-z_][A-Za-z0-9_-]*= ]]; then
+                    fragments+=("$1")
+                    shift
+                elif [[ -z "$url" ]]; then
+                    url="$1"
+                    shift
+                else
                     echo "✖ Лишний аргумент: $1" >&2
+                    echo "  Ссылки с & бери в кавычки: ytd \"https://...?v=...&list=...\" 1" >&2
                     exit 1
                 fi
-                url="$1"
-                shift
                 ;;
+        esac
+    done
+
+    for f in "${fragments[@]}"; do
+        f="${f#&}"
+        [[ -n "$f" ]] || continue
+        case "$url" in
+            *"&"|*"?") url+="$f" ;;
+            *)         url+="&$f" ;;
         esac
     done
 
@@ -912,6 +968,7 @@ while :; do
     printf 'Вставь URL: '
     read -r url || true
     url="${url//[$'\r\n']/}"
+    url=$(strip_quotes "$url")
     if [[ -z "$url" ]]; then
         echo "Пока!"
         exit 0

@@ -278,9 +278,24 @@ function Make-Launcher([string]$name, [string]$bashPath) {
     $pathPart = "$INSTALL_DIR;%PATH%"
     if ($script:pythonDir -and (Test-Path $script:pythonDir)) { $pathPart = "$($script:pythonDir);$pathPart" }
     if ($ff) { $pathPart = "$ff;$pathPart" }
-    $content = "@echo off" + "`r`n" + "chcp 65001 >nul" + "`r`n" +
-        "set `"PATH=$pathPart`"" + "`r`n" +
-        "`"$bashPath`" --norc --noprofile `"$INSTALL_DIR\$name`" %*" + "`r`n"
+    # Каждый аргумент кавычу отдельно: иначе & (экранированный ^& или уже
+    # заключённый в кавычки) при повторном разборе cmd снова разорвёт URL,
+    # а пробелы/спецсимволы потеряются. DisableDelayedExpansion сохраняет !.
+    $lines = @(
+        '@echo off',
+        'chcp 65001 >nul',
+        'set "PATH=' + $pathPart + '"',
+        'setlocal DisableDelayedExpansion',
+        'set ARGS=',
+        ':ytd_args',
+        'if "%~1"=="" goto :ytd_run',
+        'set ARGS=%ARGS% "%~1"',
+        'shift',
+        'goto :ytd_args',
+        ':ytd_run',
+        '"' + $bashPath + '" --norc --noprofile "' + "$INSTALL_DIR\$name" + '" %ARGS%'
+    )
+    $content = ($lines -join "`r`n") + "`r`n"
     # UTF-8 без BOM: пути могут быть не-ASCII, а cmd задавит BOM в первой строке
     [System.IO.File]::WriteAllText("$INSTALL_DIR\$name.cmd", $content, (New-Object System.Text.UTF8Encoding($false)))
     Ok "$name.cmd создан (запуск из cmd/PowerShell)"
