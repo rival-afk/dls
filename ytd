@@ -258,15 +258,17 @@ ytd — загрузчик треков/видео с YouTube Music
 Флаги:
   -m, --metadata <SRC>      название файла, теги и обложку взять из <SRC>
                             (ссылка на YouTube, аудио/видеофайл или картинка)
-  -sb                       не вырезать немузыкальные сегменты
+  -sb, --sponsorblock       вырезать сегменты SponsorBlock (по умолчанию ВЫКЛЮЧЕНО)
+  --no-sb                   явно не вырезать (по умолчанию и так выключено)
   -h, --help                эта справка
 
-SponsorBlock (по умолчанию включён):
-  режим 1 (mp3)             вырезает всё немузыкальное: спонсоры, интро/аутро,
-                            напоминания и прочее — мешать слушать музыку нечему
-  режим 2 (mp4)             вырезает только спонсоров и напоминания
-                            о взаимодействии, сам клип не ломается
-  -sb                       отключает вырезание в обоих режимах
+SponsorBlock (включается только по желанию):
+  по умолчанию              трек/клип скачивается целиком — без вырезания,
+                            чтобы не ломать синхронизацию текста
+  -sb, --sponsorblock       режим 1 (mp3): вырезает всё немузыкальное
+                            (спонсоры, интро/аутро, напоминания)
+                            режим 2 (mp4): только спонсоры и interaction
+                            SPONSORBLOCK=1 включает то же самое
 
   Используется только чтение: GET /api/skipSegments публичного API
   https://sponsor.ajay.app (категории all / sponsor,interaction).
@@ -276,6 +278,7 @@ SponsorBlock (по умолчанию включён):
 Переменные окружения:
   YTD_COOKIES               путь к cookies.txt для yt-dlp
   YTD_SB_API                зеркало/адрес SponsorBlock API
+  SPONSORBLOCK=1            включить вырезание без флага
 
 Примеры:
   ytd https://youtu.be/xxxxxxx 1
@@ -542,7 +545,9 @@ dedupe_ext() {
 }
 
 sb_enabled() {
-    [[ "${SPONSORBLOCK:-1}" == "1" ]] || return 1
+    # По умолчанию выключено: вырезание сдвигает таймкоды и ломает синхронизацию
+    # текста. Включается явно флагом -sb / --sponsorblock или SPONSORBLOCK=1.
+    [[ "${SPONSORBLOCK:-0}" == "1" ]] || return 1
     if [[ -z "$SB_API_OK" ]]; then
         if curl -fsS --max-time 8 -o /dev/null "$SB_API/api/status" 2>/dev/null; then
             SB_API_OK=1
@@ -889,7 +894,11 @@ if (( $# >= 1 )); then
                 show_help
                 exit 0
                 ;;
-            -sb)
+            -sb|--sponsorblock)
+                SPONSORBLOCK=1
+                shift
+                ;;
+            --no-sb)
                 SPONSORBLOCK=0
                 shift
                 ;;

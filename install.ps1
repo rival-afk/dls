@@ -367,7 +367,7 @@ function Setup-Bashrc {
 function Pick-Tools {
     Write-Host ''
     Write-Host 'Доступные утилиты:'
-    Write-Host '  1) ytd — загрузчик треков/видео с YouTube Music (mp3/mp4, обложка, теги, SponsorBlock)'
+    Write-Host '  1) ytd — загрузчик треков/видео с YouTube Music (mp3/mp4, обложка, теги, SponsorBlock по желанию)'
     Write-Host '  2) ttd — загрузчик треков/видео с TikTok (mp3/mp4, обложка и метаданные)'
     Write-Host '  3) scd — загрузчик треков с SoundCloud (mp3 + обложка и теги, треки/сеты/профили)'
     Write-Host ''

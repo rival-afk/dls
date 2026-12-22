@@ -227,7 +227,7 @@ install_one() {
 print_menu() {
     printf "\n%bДоступные утилиты:%b\n" "$C_BOLD" "$C_OFF"
     cat <<'EOF'
-  1) ytd — загрузчик треков/видео с YouTube Music (mp3/mp4, обложка, теги, SponsorBlock)
+  1) ytd — загрузчик треков/видео с YouTube Music (mp3/mp4, обложка, теги, SponsorBlock по желанию)
   2) ttd — загрузчик треков/видео с TikTok (mp3/mp4, обложка и метаданные)
   3) scd — загрузчик треков с SoundCloud (mp3 + обложка и теги, треки/сеты/профили)
 EOF
