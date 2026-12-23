@@ -36,11 +36,67 @@ self_update "$@"
 
 # --- автообновление зависимостей (yt-dlp, jq, ffmpeg; отключается: DLS_LIBS_UPDATE=0) ---
 
-# yt-dlp нужна curl_cffi для impersonation (обход JS-челленджей на YouTube и др.).
+# pip в активном venv не принимает --user; на Debian/Ubuntu с PEP 668 нужен
+# --break-system-packages. Выбираем рабочий вариант, не подавляя ошибку молча.
+python_in_venv() {
+    python3 -c 'import sys; sys.exit(0 if sys.prefix != sys.base_prefix else 1)' 2>/dev/null
+}
+
+pip_install() {
+    if python_in_venv; then
+        python3 -m pip install -q --upgrade "$@" 2>/dev/null
+    elif python3 -m pip install --user -q --upgrade "$@" 2>/dev/null; then
+        return 0
+    elif python3 -m pip install --user -q --upgrade --break-system-packages "$@" 2>/dev/null; then
+        return 0
+    else
+        python3 -m pip install -q --upgrade --break-system-packages "$@" 2>/dev/null
+    fi
+}
+
+# Официальный standalone-бинарь yt-dlp не зависит от pip / venv / PEP 668 / apt
+# и несёт в себе curl_cffi (impersonation для TikTok/YouTube). Android и Windows
+# обрабатываются другими ветками (pkg / yt-dlp.exe).
+install_standalone_ytdlp() {
+    local asset dir tmp
+    case "$(uname -s)" in
+        Linux)
+            [[ "$(uname -o 2>/dev/null)" == "Android" ]] && return 1
+            case "$(uname -m)" in
+                aarch64|arm64) asset="yt-dlp_linux_aarch64" ;;
+                armv7l|armv6l) asset="yt-dlp_linux_armv7l" ;;
+                *)             asset="yt-dlp_linux" ;;
+            esac ;;
+        Darwin)
+            case "$(uname -m)" in
+                arm64) asset="yt-dlp_macos_arm64" ;;
+                *)     asset="yt-dlp_macos" ;;
+            esac ;;
+        *) return 1 ;;
+    esac
+    case ":$PATH:" in
+        *":$HOME/.local/bin:"*) dir="$HOME/.local/bin" ;;
+        *) dir="$CACHE_DIR/bin"; export PATH="$dir:$PATH" ;;
+    esac
+    mkdir -p "$dir" 2>/dev/null || return 1
+    [[ -w "$dir" ]] || return 1
+    tmp="$dir/.yt-dlp.new.$$"
+    if curl -fsSL --max-time 180 \
+        "https://github.com/yt-dlp/yt-dlp/releases/latest/download/$asset" -o "$tmp" 2>/dev/null; then
+        chmod +x "$tmp" 2>/dev/null || { rm -f "$tmp"; return 1; }
+        if mv -f "$tmp" "$dir/yt-dlp" 2>/dev/null; then
+            echo "✓ yt-dlp обновлён (standalone: $asset)"
+            return 0
+        fi
+    fi
+    rm -f "$tmp"
+    return 1
+}
+
+# yt-dlp нужна curl_cffi для impersonation (обход JS-челленджей TikTok/YouTube).
 # Спрашиваем сам yt-dlp (не python import), чтобы не ругаться зря на standalone-
-# сборки, где зависимость уже вшита в бинарник. Отключается: DLS_LIBS_UPDATE=0.
-# yt-dlp перечисляет цели curl_cffi и когда её нет — с пометкой "(unavailable)".
-# Нас интересует только реально доступная цель (строка без пометки).
+# сборки, где зависимость уже вшита в бинарник. yt-dlp перечисляет цели
+# curl_cffi и когда её нет — с пометкой "(unavailable)".
 impersonation_ready() {
     yt-dlp --list-impersonate-targets 2>/dev/null | grep -i 'curl_cffi' | grep -qv 'unavailable'
 }
@@ -55,9 +111,12 @@ ensure_impersonation() {
         return 0
     fi
     echo "⟳ yt-dlp: нет impersonation (curl_cffi) — ставлю зависимость…"
-    python3 -m pip install --user -q --upgrade curl_cffi >/dev/null 2>&1 \
-        || python3 -m pip install --user -q --upgrade --break-system-packages curl_cffi >/dev/null 2>&1 \
-        || true
+    pip_install curl_cffi || true
+    if ! impersonation_ready; then
+        # В active venv / под PEP 668 / с apt-версией yt-dlp pip может не
+        # сработать — standalone-бинарь решает и версию, и curl_cffi сразу.
+        install_standalone_ytdlp || true
+    fi
     if impersonation_ready; then
         echo "✓ impersonation доступен (curl_cffi)"
         touch "$stamp" 2>/dev/null || true
@@ -65,7 +124,85 @@ ensure_impersonation() {
         echo "⚠ curl_cffi не установлен — часть сайтов может падать на JS-челлендже (pip install curl_cffi)" >&2
     fi
 }
-ensure_impersonation
+# yt-dlp: самая критичная зависимость; проверяем версию при каждом запуске
+# (один лёгкий запрос), т.к. -U у apt/standalone-сборок может молча ничего не
+# сделать. Порядок: -U → Windows exe → standalone (Linux/macOS) → pip → pkg/brew.
+update_ytdlp() {
+    command -v yt-dlp >/dev/null 2>&1 || return 0
+    local ytdlp_now ytdlp_after latest ytdlp_bin target exe_tmp
+    ytdlp_now=$(yt-dlp --version 2>/dev/null || true)
+    latest=$(curl -fsSL --max-time 10 "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest" 2>/dev/null \
+        | python3 -c 'import json,sys; print(json.load(sys.stdin).get("tag_name",""))' 2>/dev/null || true)
+    [[ -n "$latest" && "$latest" != "$ytdlp_now" ]] || return 0
+    echo "⟳ yt-dlp: ${ytdlp_now:-?} → $latest"
+
+    # 1) штатное обновление самого yt-dlp
+    yt-dlp -U >/dev/null 2>&1 || true
+    ytdlp_after=$(yt-dlp --version 2>/dev/null || true)
+
+    # 2) Windows/standalone: качаем официальный exe напрямую с GitHub
+    if [[ "$ytdlp_after" != "$latest" ]]; then
+        ytdlp_bin=$(command -v yt-dlp 2>/dev/null || true)
+        target=""
+        if [[ -n "$ytdlp_bin" && -f "$ytdlp_bin" ]]; then
+            target="$ytdlp_bin"
+        elif [[ -n "$ytdlp_bin" && -f "$ytdlp_bin.exe" ]]; then
+            target="$ytdlp_bin.exe"
+        fi
+        case "$(uname -s)" in
+            MINGW*|MSYS*|CYGWIN*)
+                if [[ -n "$target" && -w "$target" ]]; then
+                    exe_tmp="$CACHE_DIR/yt-dlp.exe.new"
+                    if curl -fsSL --max-time 120 \
+                        "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe" \
+                        -o "$exe_tmp" 2>/dev/null; then
+                        chmod +x "$exe_tmp" 2>/dev/null || true
+                        if mv -f "$exe_tmp" "$target" 2>/dev/null; then
+                            echo "✓ yt-dlp обновлён (exe с GitHub)"
+                        else
+                            rm -f "$exe_tmp"
+                        fi
+                    else
+                        rm -f "$exe_tmp"
+                    fi
+                fi
+                ;;
+        esac
+        ytdlp_after=$(yt-dlp --version 2>/dev/null || true)
+    fi
+
+    # 3) Linux/macOS: официальный standalone (обход apt / PEP 668 / active venv,
+    #    в комплекте curl_cffi)
+    if [[ "$ytdlp_after" != "$latest" ]]; then
+        install_standalone_ytdlp || true
+        ytdlp_after=$(yt-dlp --version 2>/dev/null || true)
+    fi
+
+    # 4) pip: с default-экстра, чтобы вместе с yt-dlp пришли solver'ы EJS
+    if [[ "$ytdlp_after" != "$latest" ]]; then
+        if pip_install 'yt-dlp[default]'; then
+            ytdlp_after=$(yt-dlp --version 2>/dev/null || true)
+            [[ "$ytdlp_after" == "$latest" ]] && echo "✓ yt-dlp обновлён через pip"
+        fi
+    fi
+
+    # 5) pkg / brew
+    if [[ "$ytdlp_after" != "$latest" ]]; then
+        if command -v pkg >/dev/null 2>&1 && pkg upgrade -y yt-dlp >/dev/null 2>&1; then
+            echo "✓ yt-dlp обновлён через pkg"
+        elif command -v brew >/dev/null 2>&1 && brew upgrade yt-dlp >/dev/null 2>&1; then
+            echo "✓ yt-dlp обновлён через brew"
+        fi
+        ytdlp_after=$(yt-dlp --version 2>/dev/null || true)
+    fi
+
+    if [[ "$ytdlp_after" == "$latest" ]]; then
+        echo "✓ yt-dlp: $ytdlp_after"
+    else
+        echo "⚠ yt-dlp остался ${ytdlp_after:-?} (актуальный $latest) — часть сайтов может не скачиваться" >&2
+        echo "  обнови вручную: yt-dlp -U  или  python3 -m pip install -U 'yt-dlp[default]'" >&2
+    fi
+}
 
 update_libs() {
     [ "${DLS_LIBS_UPDATE:-1}" = "1" ] || return 0
@@ -80,74 +217,7 @@ update_libs() {
     fi
     echo "$now" > "$stamp" 2>/dev/null || true
 
-    # --- yt-dlp: самая критичная зависимость; сверяем с GitHub раз в день
-    # -U у standalone/pip/brew может молча ничего не сделать, поэтому сверяем
-    # версию после каждой попытки и добираем обновление другими способами.
-    if command -v yt-dlp >/dev/null 2>&1; then
-        local ytdlp_now ytdlp_after latest ytdlp_bin target exe_tmp
-        ytdlp_now=$(yt-dlp --version 2>/dev/null || true)
-        latest=$(curl -fsSL --max-time 10 "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest" 2>/dev/null \
-            | python3 -c 'import json,sys; print(json.load(sys.stdin).get("tag_name",""))' 2>/dev/null || true)
-        if [[ -n "$latest" && "$latest" != "$ytdlp_now" ]]; then
-            echo "⟳ yt-dlp: ${ytdlp_now:-?} → $latest"
-
-            # 1) штатное обновление самого yt-dlp
-            yt-dlp -U >/dev/null 2>&1 || true
-            ytdlp_after=$(yt-dlp --version 2>/dev/null || true)
-
-            # 2) Windows/standalone: качаем официальный exe напрямую с GitHub
-            if [[ "$ytdlp_after" != "$latest" ]]; then
-                ytdlp_bin=$(command -v yt-dlp 2>/dev/null || true)
-                target=""
-                if [[ -n "$ytdlp_bin" && -f "$ytdlp_bin" ]]; then
-                    target="$ytdlp_bin"
-                elif [[ -n "$ytdlp_bin" && -f "$ytdlp_bin.exe" ]]; then
-                    target="$ytdlp_bin.exe"
-                fi
-                case "$(uname -s)" in
-                    MINGW*|MSYS*|CYGWIN*)
-                        if [[ -n "$target" && -w "$target" ]]; then
-                            exe_tmp="$CACHE_DIR/yt-dlp.exe.new"
-                            if curl -fsSL --max-time 120 \
-                                "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe" \
-                                -o "$exe_tmp" 2>/dev/null; then
-                                chmod +x "$exe_tmp" 2>/dev/null || true
-                                if mv -f "$exe_tmp" "$target" 2>/dev/null; then
-                                    echo "✓ yt-dlp обновлён (exe с GitHub)"
-                                else
-                                    rm -f "$exe_tmp"
-                                fi
-                            else
-                                rm -f "$exe_tmp"
-                            fi
-                        fi
-                        ;;
-                esac
-                ytdlp_after=$(yt-dlp --version 2>/dev/null || true)
-            fi
-
-            # 3) pip: с default-экстра, чтобы вместе с yt-dlp пришли solver'ы EJS
-            if [[ "$ytdlp_after" != "$latest" ]]; then
-                if python3 -m pip install --user -q --upgrade 'yt-dlp[default]' >/dev/null 2>&1; then
-                    echo "✓ yt-dlp обновлён через pip"
-                elif python3 -m pip install --user -q --upgrade --break-system-packages 'yt-dlp[default]' >/dev/null 2>&1; then
-                    echo "✓ yt-dlp обновлён через pip (--break-system-packages)"
-                elif command -v pkg >/dev/null 2>&1 && pkg upgrade -y yt-dlp >/dev/null 2>&1; then
-                    echo "✓ yt-dlp обновлён через pkg"
-                elif command -v brew >/dev/null 2>&1 && brew upgrade yt-dlp >/dev/null 2>&1; then
-                    echo "✓ yt-dlp обновлён через brew"
-                fi
-                ytdlp_after=$(yt-dlp --version 2>/dev/null || true)
-            fi
-
-            if [[ "$ytdlp_after" == "$latest" ]]; then
-                echo "✓ yt-dlp: $ytdlp_after"
-            else
-                echo "⚠ yt-dlp остался ${ytdlp_after:-?} (актуальный $latest) — часть сайтов может не скачиваться" >&2
-                echo "  обнови вручную: yt-dlp -U  или  python3 -m pip install -U 'yt-dlp[default]'" >&2
-            fi
-        fi
-    fi
+    update_ytdlp
 
     # --- jq: pkg/brew, либо статический бинарь (если текущий можно перезаписать)
     if command -v jq >/dev/null 2>&1; then
@@ -241,6 +311,7 @@ update_libs() {
     fi
 }
 update_libs
+ensure_impersonation
 
 
 show_help() {
