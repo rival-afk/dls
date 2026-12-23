@@ -191,7 +191,7 @@ install_file() { # install_file <имя>
     fi
     chmod 755 "$target"
 
-    # Шебанг в репозитории термуксовый — заменяем на bash этой системы.
+    # Подставляем явный путь к bash этой системы (в репозитории #!/usr/bin/env bash).
     if bash_path=$(command -v bash 2>/dev/null); then
         new_shebang="#!$bash_path"
     else

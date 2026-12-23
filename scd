@@ -1,4 +1,4 @@
-#!/data/data/com.termux/files/usr/bin/bash
+#!/usr/bin/env bash
 #
 # scd — загрузчик треков с SoundCloud (см. scd -h).
 # Файлы создаются в текущей папке: название, обложка, метаданные.
@@ -15,8 +15,16 @@ self_update() {
     local tmp="$CACHE_DIR/.update"
     curl -fsSL --max-time 10 "https://raw.githubusercontent.com/rival-afk/dls/main/scd" -o "$tmp" 2>/dev/null || { rm -f "$tmp"; return 0; }
     [ -s "$tmp" ] && [ "$(head -c 2 "$tmp")" = "#!" ] || { rm -f "$tmp"; return 0; }
-    cmp -s "$tmp" "$0" && { rm -f "$tmp"; return 0; }
+    # install.sh может подставить локальный путь к bash — сравниваем тело без
+    # первой строки, чтобы не качать обновление на каждом запуске.
+    if [ "$(tail -n +2 "$tmp")" = "$(tail -n +2 "$0")" ]; then rm -f "$tmp"; return 0; fi
     bash -n "$tmp" 2>/dev/null || { rm -f "$tmp"; return 0; }
+    # Сохраняем локальный шебанг: обновление не должно ломать запуск скрипта.
+    local shebang
+    shebang=$(head -n 1 "$0" 2>/dev/null || true)
+    if [[ "$shebang" == \#!* ]]; then
+        { printf '%s\n' "$shebang"; tail -n +2 "$tmp"; } > "$tmp.new" && mv -f "$tmp.new" "$tmp"
+    fi
     if mv "$tmp" "$0" 2>/dev/null; then
         chmod 755 "$0" 2>/dev/null || true
         echo "⟳ scd обновлён с GitHub — перезапускаюсь…"
