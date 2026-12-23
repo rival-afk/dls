@@ -15,18 +15,20 @@ self_update() {
     local tmp="$CACHE_DIR/.update"
     curl -fsSL --max-time 10 "https://raw.githubusercontent.com/rival-afk/dls/main/scd" -o "$tmp" 2>/dev/null || { rm -f "$tmp"; return 0; }
     [ -s "$tmp" ] && [ "$(head -c 2 "$tmp")" = "#!" ] || { rm -f "$tmp"; return 0; }
-    local shebang
+    local shebang interp
     shebang=$(head -n 1 "$0" 2>/dev/null || true)
+    interp="${shebang#\#!}"
+    interp="${interp%% *}"   # первый токен: #!/usr/bin/env bash → /usr/bin/env
     # install.sh может подставить локальный путь к bash — сравниваем тело без
     # первой строки. Но если локальный шебанг не работает на этой системе
     # (например, термуксовый на Debian), файл всё равно надо заменить.
-    if [[ "$shebang" != \#!* || -x "${shebang#\#!}" ]] \
+    if [[ "$shebang" == \#!* && -x "$interp" ]] \
         && [ "$(tail -n +2 "$tmp")" = "$(tail -n +2 "$0")" ]; then
         rm -f "$tmp"; return 0
     fi
     bash -n "$tmp" 2>/dev/null || { rm -f "$tmp"; return 0; }
     # Сохраняем рабочий локальный шебанг.
-    if [[ "$shebang" == \#!* && -x "${shebang#\#!}" ]]; then
+    if [[ "$shebang" == \#!* && -x "$interp" ]]; then
         { printf '%s\n' "$shebang"; tail -n +2 "$tmp"; } > "$tmp.new" && mv -f "$tmp.new" "$tmp"
     fi
     if mv "$tmp" "$0" 2>/dev/null; then
