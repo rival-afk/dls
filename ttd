@@ -30,7 +30,7 @@ self_update() {
     # Сохраняем локальный шебанг: обновление не должно ломать запуск скрипта.
     local shebang
     shebang=$(head -n 1 "$0" 2>/dev/null || true)
-    if [[ "$shebang" == \#!* ]]; then
+    if [[ "$shebang" == \#!* && -x "${shebang#\#!}" ]]; then
         { printf '%s\n' "$shebang"; tail -n +2 "$tmp"; } > "$tmp.new" && mv -f "$tmp.new" "$tmp"
     fi
     if mv "$tmp" "$0" 2>/dev/null; then
