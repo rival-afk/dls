@@ -362,8 +362,12 @@ except Exception:
 trim_thumbnail() {
     local img="$1"
     python3 -c "
-from PIL import Image
 import sys
+try:
+    from PIL import Image
+except ImportError:
+    print('⚠ нет Pillow (PIL) — обрезку обложки пропускаю', file=sys.stderr)
+    sys.exit(1)
 
 def is_solid(col_pixels, tol=3):
     r0, g0, b0 = col_pixels[0]
@@ -514,9 +518,11 @@ download_music() {
     if [[ -n "$thumb" && -s "$thumb" ]]; then
         local trimmed
         trimmed=$(trim_thumbnail "$thumb" || true)
-        if [[ -n "$trimmed" && -s "$trimmed" ]]; then
+        local cover="$trimmed"
+        [[ -n "$cover" && -s "$cover" ]] || cover="$thumb"
+        if [[ -s "$cover" ]]; then
             echo "▶ Встраиваю обложку..."
-            if ! embed_thumbnail "$new" "$trimmed"; then
+            if ! embed_thumbnail "$new" "$cover"; then
                 echo "⚠ Не удалось встроить обложку: $new" >&2
             fi
         fi
@@ -567,10 +573,12 @@ download_video() {
     if [[ -n "$thumb" && -s "$thumb" ]]; then
         local trimmed
         trimmed=$(trim_thumbnail "$thumb" || true)
-        if [[ -n "$trimmed" && -s "$trimmed" ]]; then
+        local cover="$trimmed"
+        [[ -n "$cover" && -s "$cover" ]] || cover="$thumb"
+        if [[ -s "$cover" ]]; then
             echo "▶ Встраиваю обложку..."
             local tmp="${new}.tmp.mp4"
-            if ffmpeg -y -i "$new" -i "$trimmed" \
+            if ffmpeg -y -i "$new" -i "$cover" \
                 -map 0 -map 1 -c copy \
                 -metadata:s:v title="Album cover" \
                 -metadata:s:v comment="Cover (front)" \

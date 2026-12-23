@@ -465,8 +465,12 @@ fetch_playlist() {
 trim_thumbnail() {
     local img="$1"
     python3 -c "
-from PIL import Image
 import sys
+try:
+    from PIL import Image
+except ImportError:
+    print('⚠ нет Pillow (PIL) — обрезку обложки пропускаю', file=sys.stderr)
+    sys.exit(1)
 
 def is_solid(col_pixels, tol=3):
     r0, g0, b0 = col_pixels[0]
